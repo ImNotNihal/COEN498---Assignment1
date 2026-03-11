@@ -1,3 +1,5 @@
+import copy
+
 import numpy as np
 import torch
 import torch.nn as nn
@@ -72,7 +74,12 @@ def train_one_run(
     train_accs, eval_accs = [], []
 
     best_eval_acc = -1.0
-    best_epoch = -1
+    best_epoch    = -1
+    # Deep-copy the model weights whenever validation accuracy improves.
+    # At the end of training the best checkpoint is restored before computing
+    # test metrics, so reported test performance corresponds to the best
+    # validation epoch rather than the final (potentially over-fitted) epoch.
+    best_model_state = None
 
     for epoch in range(1, epochs + 1):
         model.train()
@@ -95,7 +102,7 @@ def train_one_run(
             n += xb.size(0)
 
         train_loss = total_loss / n
-        train_acc = correct / n
+        train_acc  = correct / n
         eval_loss, eval_acc = eval_one_epoch(model, eval_loader, criterion, device)
 
         train_losses.append(train_loss)
@@ -103,38 +110,50 @@ def train_one_run(
         eval_losses.append(eval_loss)
         eval_accs.append(eval_acc)
 
+        # ── Best-model checkpointing ──────────────────────────────────────
+        # Save an in-memory copy of weights whenever val accuracy improves.
         if eval_acc > best_eval_acc:
-            best_eval_acc = eval_acc
-            best_epoch = epoch
+            best_eval_acc  = eval_acc
+            best_epoch     = epoch
+            best_model_state = copy.deepcopy(model.state_dict())
 
         if verbose and (epoch == 1 or epoch % 20 == 0):
             print(f"Epoch {epoch:3d}/{epochs} | "
                   f"train loss {train_loss:.4f} acc {train_acc:.4f} | "
                   f"eval loss {eval_loss:.4f} acc {eval_acc:.4f}")
 
-    # final metrics for (ii) + (iv)
+    # ── Restore best checkpoint before computing final metrics ────────────
+    # This ensures eval_metrics and test_metrics reflect the best-validation
+    # model rather than the weights at the last training epoch.
+    if best_model_state is not None:
+        model.load_state_dict(best_model_state)
+
     eval_metrics = evaluate_full(model, x_eval, y_eval, device)
     test_metrics = evaluate_full(model, x_test, y_test, device)
 
     return {
         "config": {
             "hidden_sizes": hidden_sizes,
-            "activation": activation,
-            "lr": lr,
-            "momentum": momentum,
-            "epochs": epochs,
-            "batch_size": batch_size
+            "activation":   activation,
+            "lr":           lr,
+            "momentum":     momentum,
+            "epochs":       epochs,
+            "batch_size":   batch_size,
         },
         "curves": {
             "train_losses": train_losses,
-            "eval_losses": eval_losses,
-            "train_accs": train_accs,
-            "eval_accs": eval_accs
+            "eval_losses":  eval_losses,
+            "train_accs":   train_accs,
+            "eval_accs":    eval_accs,
         },
         "speed": {
             "best_eval_acc": best_eval_acc,
-            "best_epoch": best_epoch
+            "best_epoch":    best_epoch,
         },
-        "eval_metrics": eval_metrics,
-        "test_metrics": test_metrics
+        "eval_metrics":    eval_metrics,
+        "test_metrics":    test_metrics,
+        # The full state dict of the best (highest val-acc) model is returned
+        # so that callers (e.g. experiments.py) can reconstruct it for
+        # downstream analysis such as decision-boundary visualisation.
+        "best_model_state": best_model_state,
     }
